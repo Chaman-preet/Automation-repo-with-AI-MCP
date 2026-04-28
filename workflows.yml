@@ -1,0 +1,266 @@
+name: Run Playwright Tests
+
+on:
+  push:
+    branches:
+      - 'scripts-using-mcp'
+      - 'main'
+  pull_request:
+    branches:
+      - 'scripts-using-mcp'
+      - 'main'
+  workflow_dispatch:
+    inputs:
+      ENV_NAME:
+        description: 'Environment'
+        default: 'systest'
+        required: true
+        type: choice
+        options:
+          - systest
+          - staging
+          - integration
+          - performance
+      CLASSNAME:
+        description: 'Type of test'
+        default: 'all'
+        required: true
+        type: choice
+        options:
+          - tc001
+          - authentication
+          - all
+          - smoke
+          - regression
+      TAG:
+        description: 'Select the correct tag'
+        default: 'regression'
+        required: true
+        type: choice
+        options:
+          - sanity
+          - smoke
+          - regression
+      NOTIFY:
+        description: 'Notify on teams'
+        default: 'notify'
+        required: true
+        type: choice
+        options:
+          - notify
+          - dont-notify    
+
+jobs:
+  tests:
+    name: Run Playwright Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ENV_NAME: ${{ github.event.inputs.ENV_NAME || 'systest' }}
+      CLASSNAME: ${{ github.event.inputs.CLASSNAME || 'all' }}
+      TAG: ${{ github.event.inputs.TAG || 'regression' }}
+      NOTIFY: ${{ github.event.inputs.NOTIFY || 'notify' }}
+    outputs:
+      env_name: ${{ steps.set-vars.outputs.env_name }}
+      classname: ${{ steps.set-vars.outputs.classname }}
+      tests_passed: ${{ steps.run-tests.outputs.tests_passed }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: scripts-using-mcp
+
+      - name: Set Output Vars
+        id: set-vars
+        run: |
+          echo "env_name=${ENV_NAME}" >> $GITHUB_OUTPUT
+          echo "classname=${CLASSNAME}" >> $GITHUB_OUTPUT
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps
+
+      - name: Set dynamic environment variables
+        run: |
+          echo "🌍 Setting up environment for: ${{ env.ENV_NAME }}"
+          case "${{ env.ENV_NAME }}" in
+            "systest")
+              echo "BASE_URL=https://authoring.systest.cha.rbxd.ds" >> $GITHUB_ENV
+              echo "TEST_USERNAME=SptCmsTestEditor@cha.rbxd.ds" >> $GITHUB_ENV
+              echo "🔧 Environment: SYSTEST"
+              ;;
+            "staging")
+              echo "BASE_URL=https://authoring.staging.cha.rbxd.ds" >> $GITHUB_ENV
+              echo "TEST_USERNAME=SptCmsTestEditor@cha.rbxd.ds" >> $GITHUB_ENV
+              echo "🔧 Environment: STAGING"
+              ;;
+            "performance")
+              echo "BASE_URL=https://authoring.performance.cha.rbxd.ds" >> $GITHUB_ENV
+              echo "TEST_USERNAME=SptCmsTestEditor@cha.rbxd.ds" >> $GITHUB_ENV
+              echo "🔧 Environment: PERFORMANCE"
+              ;;
+            "integration")
+              echo "BASE_URL=https://authoring.integration.cha.rbxd.ds" >> $GITHUB_ENV
+              echo "TEST_USERNAME=SptCmsTestEditor@cha.rbxd.ds" >> $GITHUB_ENV
+              echo "🔧 Environment: INTEGRATION"
+              ;;
+            *)
+              echo "BASE_URL=https://authoring.systest.cha.rbxd.ds" >> $GITHUB_ENV
+              echo "TEST_USERNAME=SptCmsTestEditor@cha.rbxd.ds" >> $GITHUB_ENV
+              echo "🔧 Environment: SYSTEST (Default)"
+              ;;
+          esac
+          echo "📍 Base URL: $BASE_URL"
+          echo "👤 Test User: $TEST_USERNAME"
+
+      - name: Run Playwright tests
+        id: run-tests
+        run: |
+          echo "🎭 Starting Playwright tests..."
+          echo "Environment: ${{ env.ENV_NAME }}"
+          echo "Test Class: ${{ env.CLASSNAME }}"
+          echo "Tag: ${{ env.TAG }}"
+          
+          TEST_RESULT=0
+          
+          if [ "${{ env.CLASSNAME }}" = "all" ]; then
+            echo "🔍 Running all tests"
+            npm test || TEST_RESULT=$?
+          elif [ "${{ env.CLASSNAME }}" = "tc001" ]; then
+            echo "🔍 Running TC001 tests"
+            npm test -- tc001 || TEST_RESULT=$?
+          elif [ "${{ env.CLASSNAME }}" = "authentication" ]; then
+            echo "🔍 Running authentication tests"
+            npm test -- --grep "authentication" || TEST_RESULT=$?
+          elif [ "${{ env.CLASSNAME }}" = "smoke" ]; then
+            echo "🔍 Running smoke tests"
+            npm test -- --grep "@smoke" || TEST_RESULT=$?
+          elif [ "${{ env.CLASSNAME }}" = "regression" ]; then
+            echo "🔍 Running regression tests"
+            npm test -- --grep "@regression" || TEST_RESULT=$?
+          else
+            echo "🔍 Running default test suite"
+            npm test || TEST_RESULT=$?
+          fi
+
+          # Set the tests_passed output variable based on the test result
+          if [[ "${TEST_RESULT:-0}" -eq 0 ]]; then
+            echo "tests_passed=true" >> "$GITHUB_OUTPUT"
+            echo "✅ Tests passed successfully"
+          else
+            echo "tests_passed=false" >> "$GITHUB_OUTPUT"
+            echo "❌ Tests failed with exit code: $TEST_RESULT"
+            exit $TEST_RESULT
+          fi
+        env:
+          CI: true
+          PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results.xml
+          TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
+
+      - name: Upload test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-results-${{ env.ENV_NAME }}-${{ env.CLASSNAME }}
+          path: |
+            playwright-report/
+            test-results/
+            screenshots/
+          retention-days: 30
+
+      - name: Upload HTML Report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-html-report-${{ env.ENV_NAME }}-${{ env.CLASSNAME }}
+          path: playwright-report/
+          retention-days: 30
+
+      - name: Publish Test Results
+        uses: dorny/test-reporter@v1
+        if: always()
+        with:
+          name: Playwright Tests (${{ env.CLASSNAME }}) - ${{ env.ENV_NAME }}
+          path: test-results/test-results.xml
+          reporter: java-junit
+          fail-on-error: false
+
+  notify:
+    name: Notify
+    needs: tests    
+    runs-on: ubuntu-latest
+    if: always() && github.event.inputs.NOTIFY == 'notify'
+    steps:
+      - name: Export tests_passed from tests job to environment
+        run: echo "tests_passed=${{ needs.tests.outputs.tests_passed }}" >> $GITHUB_ENV
+        
+      - name: Notify on Teams
+        run: |
+          if [ "${{ needs.tests.outputs.tests_passed }}" == "true" ]; then
+            STATUS="Passed ✅"
+            COLOR="52eb34"
+            EMOJI="🎉"
+          else
+            STATUS="Failed ❌"
+            COLOR="eb3434"
+            EMOJI="🚨"
+          fi
+          echo "Status: $STATUS"
+          echo "Color: $COLOR"
+          
+          # Create GitHub Step Summary
+          echo "## 🎭 Playwright Test Results" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "$EMOJI **Status:** $STATUS" >> $GITHUB_STEP_SUMMARY
+          echo "🌍 **Environment:** ${{ needs.tests.outputs.env_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "🔧 **Test Class:** ${{ needs.tests.outputs.classname }}" >> $GITHUB_STEP_SUMMARY
+          echo "🌿 **Branch:** ${{ github.ref_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "👤 **Author:** ${{ github.actor }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "📊 [View detailed results](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})" >> $GITHUB_STEP_SUMMARY
+          
+          # Optional: Teams notification (uncomment and add TEAMS_WEBHOOK_URL secret if needed)
+          # curl -X POST -H "Content-Type: application/json" -d '{
+          # "@type": "MessageCard",
+          # "@context": "http://schema.org/extensions",
+          # "themeColor": "'"$COLOR"'",
+          # "summary": "Automation Test Results",
+          # "sections": [{
+          #     "activityTitle": "DSG Tasklist MCP : Automation Test Results",
+          #     "activitySubtitle": "Tasklist MCP Automation Test Suite",
+          #     "activityImage": "https://www.lexisnexis.com/images/logo.png",
+          #     "facts": [{
+          #       "name": "Project :",
+          #       "value": "'"${{ github.event.repository.name }}"'"
+          #     }, {
+          #       "name": "Test Class :",
+          #       "value": "'"${{ needs.tests.outputs.classname }}"'"
+          #     }, {
+          #       "name": "Environment :",
+          #       "value": "'"${{ needs.tests.outputs.env_name }}"'"
+          #     }, {
+          #       "name": "Branch :",
+          #       "value": "'"${{ github.ref }}"'"
+          #     }, {
+          #       "name": "Author :",
+          #       "value": "'"${{ github.actor }}"'"
+          #     }],
+          #     "markdown": true
+          #   }],
+          #   "potentialAction": [{
+          #     "@type": "OpenUri",
+          #     "name": "View Test Report",
+          #     "targets": [{
+          #       "os": "default",
+          #       "uri": "'"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}?check_suite_focus=true"'"
+          #     }]
+          #   }]
+          # }' "${{ secrets.TEAMS_WEBHOOK_URL }}"

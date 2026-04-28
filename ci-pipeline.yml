@@ -1,0 +1,281 @@
+name: CI Pipeline - Playwright Test Automation
+
+on:
+  # Manual trigger with environment selection
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Test Environment'
+        required: true
+        default: 'systest'
+        type: choice
+        options:
+          - systest
+          - staging
+          - performance
+          - integration
+      browser:
+        description: 'Browser to run tests on'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - chromium
+          - firefox
+          - webkit
+      test_suite:
+        description: 'Test suite to run'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - tc001
+          - authentication
+          - smoke
+      headed:
+        description: 'Run tests in headed mode'
+        required: false
+        default: false
+        type: boolean
+
+  # Automatic triggers
+  push:
+    branches: [ scripts-using-mcp, main ]
+    paths:
+      - 'tests/**'
+      - 'playwright.config.ts'
+      - 'package.json'
+  
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'tests/**'
+      - 'playwright.config.ts'
+      - 'package.json'
+
+  # Scheduled runs
+  schedule:
+    # Run tests daily at 2 AM UTC on systest environment
+    - cron: '0 2 * * *'
+
+env:
+  NODE_VERSION: '18'
+  TEST_ENVIRONMENT: ${{ github.event.inputs.environment || 'systest' }}
+  BROWSER: ${{ github.event.inputs.browser || 'all' }}
+  TEST_SUITE: ${{ github.event.inputs.test_suite || 'all' }}
+  HEADED: ${{ github.event.inputs.headed || 'false' }}
+
+jobs:
+  test:
+    name: Run Playwright Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: ${{ fromJSON(github.event.inputs.browser == 'all' && '["chromium", "firefox", "webkit"]' || format('["{0}"]', github.event.inputs.browser || 'chromium')) }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: scripts-using-mcp
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+
+      - name: Set environment variables
+        run: |
+          echo "Setting up environment for: ${{ env.TEST_ENVIRONMENT }}"
+          case "${{ env.TEST_ENVIRONMENT }}" in
+            "systest")
+              echo "BASE_URL=https://authoring.systest.cha.rbxd.ds" >> $GITHUB_ENV
+              echo "ENV_NAME=systest" >> $GITHUB_ENV
+              echo "TEST_USERNAME=SptCmsTestEditor@cha.rbxd.ds" >> $GITHUB_ENV
+              ;;
+            "staging")
+              echo "BASE_URL=https://authoring.staging.cha.rbxd.ds" >> $GITHUB_ENV
+              echo "ENV_NAME=staging" >> $GITHUB_ENV
+              echo "TEST_USERNAME=SptCmsTestEditor@cha.rbxd.ds" >> $GITHUB_ENV
+              ;;
+            "performance")
+              echo "BASE_URL=https://authoring.performance.cha.rbxd.ds" >> $GITHUB_ENV
+              echo "ENV_NAME=performance" >> $GITHUB_ENV
+              echo "TEST_USERNAME=SptCmsTestEditor@cha.rbxd.ds" >> $GITHUB_ENV
+              ;;
+            "integration")
+              echo "BASE_URL=https://authoring.integration.cha.rbxd.ds" >> $GITHUB_ENV
+              echo "ENV_NAME=integration" >> $GITHUB_ENV
+              echo "TEST_USERNAME=SptCmsTestEditor@cha.rbxd.ds" >> $GITHUB_ENV
+              ;;
+            *)
+              echo "BASE_URL=https://authoring.systest.cha.rbxd.ds" >> $GITHUB_ENV
+              echo "ENV_NAME=systest" >> $GITHUB_ENV
+              echo "TEST_USERNAME=SptCmsTestEditor@cha.rbxd.ds" >> $GITHUB_ENV
+              ;;
+          esac
+
+      - name: Run Playwright tests
+        run: |
+          if [ "${{ env.TEST_SUITE }}" = "all" ]; then
+            if [ "${{ env.HEADED }}" = "true" ]; then
+              npm run test:headed
+            else
+              npm test
+            fi
+          elif [ "${{ env.TEST_SUITE }}" = "tc001" ]; then
+            if [ "${{ env.HEADED }}" = "true" ]; then
+              npm run test:headed -- tc001
+            else
+              npm test -- tc001
+            fi
+          elif [ "${{ env.TEST_SUITE }}" = "authentication" ]; then
+            if [ "${{ env.HEADED }}" = "true" ]; then
+              npm run test:headed -- --grep "authentication"
+            else
+              npm test -- --grep "authentication"
+            fi
+          elif [ "${{ env.TEST_SUITE }}" = "smoke" ]; then
+            if [ "${{ env.HEADED }}" = "true" ]; then
+              npm run test:headed -- --grep "@smoke"
+            else
+              npm test -- --grep "@smoke"
+            fi
+          else
+            if [ "${{ env.HEADED }}" = "true" ]; then
+              npm run test:headed
+            else
+              npm test
+            fi
+          fi
+        env:
+          CI: true
+          PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results-${{ matrix.browser }}.xml
+          TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
+
+      - name: Upload test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-results-${{ matrix.browser }}-${{ env.TEST_ENVIRONMENT }}
+          path: |
+            playwright-report/
+            test-results/
+            screenshots/
+          retention-days: 30
+
+      - name: Upload HTML Report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-html-report-${{ matrix.browser }}-${{ env.TEST_ENVIRONMENT }}
+          path: playwright-report/
+          retention-days: 30
+
+      - name: Publish Test Results
+        uses: dorny/test-reporter@v1
+        if: always()
+        with:
+          name: Playwright Tests (${{ matrix.browser }}) - ${{ env.TEST_ENVIRONMENT }}
+          path: test-results/test-results-${{ matrix.browser }}.xml
+          reporter: java-junit
+          fail-on-error: false
+
+  notify:
+    name: Notify Results
+    runs-on: ubuntu-latest
+    needs: test
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    
+    steps:
+      - name: Determine overall result
+        id: result
+        run: |
+          if [ "${{ needs.test.result }}" = "success" ]; then
+            echo "status=✅ SUCCESS" >> $GITHUB_OUTPUT
+            echo "color=28a745" >> $GITHUB_OUTPUT
+          else
+            echo "status=❌ FAILED" >> $GITHUB_OUTPUT
+            echo "color=d73a49" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Create summary
+        run: |
+          echo "## 🎭 Playwright Test Results" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Environment:** ${{ env.TEST_ENVIRONMENT }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Status:** ${{ steps.result.outputs.status }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Triggered by:** ${{ github.event_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Branch:** ${{ github.ref_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Commit SHA:** ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Test Configuration" >> $GITHUB_STEP_SUMMARY
+          echo "- **Browser:** ${{ env.BROWSER }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Test Suite:** ${{ env.TEST_SUITE }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Headed Mode:** ${{ env.HEADED }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Base URL:** ${{ env.BASE_URL }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "📊 [View detailed results in Actions tab](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})" >> $GITHUB_STEP_SUMMARY
+
+  cleanup:
+    name: Cleanup Old Artifacts
+    runs-on: ubuntu-latest
+    needs: test
+    if: always()
+    
+    steps:
+      - name: Clean up old artifacts
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data: artifacts } = await github.rest.actions.listArtifactsForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              per_page: 100
+            });
+            
+            console.log(`Found ${artifacts.artifacts.length} total artifacts`);
+            
+            // Group artifacts by base name and keep only latest 5 per group
+            const artifactGroups = {};
+            artifacts.artifacts.forEach(artifact => {
+              const baseName = artifact.name.replace(/-\d{4}-\d{2}-\d{2}.*$/, '');
+              if (!artifactGroups[baseName]) {
+                artifactGroups[baseName] = [];
+              }
+              artifactGroups[baseName].push(artifact);
+            });
+            
+            for (const [group, groupArtifacts] of Object.entries(artifactGroups)) {
+              if (groupArtifacts.length > 5) {
+                const sortedArtifacts = groupArtifacts.sort((a, b) => 
+                  new Date(b.created_at) - new Date(a.created_at)
+                );
+                const toDelete = sortedArtifacts.slice(5);
+                
+                for (const artifact of toDelete) {
+                  try {
+                    await github.rest.actions.deleteArtifact({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      artifact_id: artifact.id,
+                    });
+                    console.log(`Deleted old artifact: ${artifact.name}`);
+                  } catch (error) {
+                    console.log(`Failed to delete artifact ${artifact.name}: ${error.message}`);
+                  }
+                }
+              }
+            }
